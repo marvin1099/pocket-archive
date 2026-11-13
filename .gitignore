@@ -1,1 +1,22 @@
+# Private/local device data and tool configuration.
 local/
+
+# Flutter / Dart generated files.
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub/
+build/
+coverage/
+*.lock.tmp
+
+# IDE and platform-local configuration.
+.idea/
+*.iml
+android/local.properties
+android/key.properties
+android/.gradle/
+android/.kotlin/
+DerivedData/
+.DS_Store
