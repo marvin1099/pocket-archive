@@ -23,6 +23,16 @@ class ApkFile {
   final String splitName;
 }
 
+class RootDataFile {
+  const RootDataFile({required this.file, required this.partName});
+
+  final File file;
+
+  /// One of the fixed app-data areas (for example `private-credential` or
+  /// `shared-obb`), never a path supplied by the archive.
+  final String partName;
+}
+
 class ApkIdentity {
   const ApkIdentity({
     required this.packageName,
@@ -46,6 +56,12 @@ class DeviceAdapterException implements Exception {
   String toString() => message;
 }
 
+/// Some platforms validate the base APK up front and validate the other
+/// members together when the system commits the install session.
+abstract interface class ApkSetInspector {
+  Future<ApkIdentity> inspectApkSet(List<File> apks);
+}
+
 abstract interface class DeviceAdapter {
   Future<DeviceDiscovery> discover();
 
@@ -63,7 +79,36 @@ abstract interface class DeviceAdapter {
     Directory workingDirectory,
   );
 
+  Future<File> exportAndroidManagedBackup(
+    DeviceInfo device,
+    InstalledApp app,
+    Directory workingDirectory, {
+    void Function(JobProgress progress)? onProgress,
+  });
+
+  Future<List<RootDataFile>> exportRootData(
+    DeviceInfo device,
+    InstalledApp app,
+    ArtifactType artifactType,
+    Directory workingDirectory,
+  );
+
   Future<void> installApks(DeviceInfo device, List<File> apks);
+
+  Future<void> restoreAndroidManagedBackup(
+    DeviceInfo device,
+    InstalledApp app,
+    File backup, {
+    void Function(JobProgress progress)? onProgress,
+    String? operationLabel,
+  });
+
+  Future<void> restoreRootData(
+    DeviceInfo device,
+    InstalledApp app,
+    ArtifactType artifactType,
+    List<RootDataFile> archives,
+  );
 
   Future<DeviceInfo> checkRoot(DeviceInfo device);
 

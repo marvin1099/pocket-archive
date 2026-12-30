@@ -9,6 +9,10 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = "29.0.13113456"
 
+    buildFeatures {
+        aidl = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -29,11 +33,23 @@ android {
         versionName = flutter.versionName
     }
 
+    val releaseKeystore = providers.environmentVariable("POCKET_ARCHIVE_KEYSTORE")
+    val releaseSigning = if (releaseKeystore.isPresent) {
+        signingConfigs.create("distribution") {
+            storeFile = file(releaseKeystore.get())
+            storePassword = providers.environmentVariable("POCKET_ARCHIVE_STORE_PASSWORD").get()
+            keyAlias = providers.environmentVariable("POCKET_ARCHIVE_KEY_ALIAS").get()
+            keyPassword = providers.environmentVariable("POCKET_ARCHIVE_KEY_PASSWORD").get()
+        }
+    } else {
+        null
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Without distribution credentials, release builds stay unsigned.
+            signingConfig = releaseSigning
+            proguardFiles("proguard-rules.pro")
         }
     }
 }

@@ -15,6 +15,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.50.0'
           cache: true
       - run: flutter pub get
       - run: dart format --set-exit-if-changed lib test
@@ -32,12 +33,18 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.50.0'
           cache: true
       - uses: android-actions/setup-android@v3
       - name: Install Android SDK components
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.13113456"
       - run: flutter pub get
       - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-unsigned-smoke-build
+          path: build/app/outputs/flutter-apk/*.apk
+          if-no-files-found: error
 
   linux:
     runs-on: ubuntu-latest
@@ -46,6 +53,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.50.0'
           cache: true
       - name: Install Linux desktop dependencies
         run: |
@@ -53,6 +61,12 @@ jobs:
           sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
       - run: flutter pub get
       - run: flutter build linux --release
+      - run: tar -czf pocket-archive-linux-x64.tar.gz -C build/linux/x64/release bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64-smoke-build
+          path: pocket-archive-linux-x64.tar.gz
+          if-no-files-found: error
 
   macos:
     runs-on: macos-latest
@@ -61,6 +75,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.50.0'
           cache: true
       - run: flutter pub get
       - run: flutter build macos --release
@@ -72,6 +87,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.50.0'
           cache: true
       - run: flutter pub get
       - run: flutter build windows --release

@@ -44,7 +44,39 @@ void main() {
     });
 
     test(
-      'private data stays unavailable even when a root capability is noted',
+      'refreshes available artifacts without selecting newly available ones',
+      () {
+        const app = InstalledApp(
+          packageName: 'org.example.app',
+          label: 'Example',
+        );
+        final selection = AppSelection(
+          app: app,
+          backupArtifacts: const {ArtifactType.apk},
+          availableBackupArtifacts: const {ArtifactType.apk},
+        );
+
+        final refreshed = selection.withAvailableBackupArtifacts(const {
+          ArtifactType.apk,
+          ArtifactType.androidManagedBackup,
+        });
+
+        expect(
+          refreshed.availableBackupArtifacts,
+          contains(ArtifactType.androidManagedBackup),
+        );
+        expect(refreshed.backupArtifacts, {ArtifactType.apk});
+        expect(
+          refreshed
+              .withBackupArtifact(ArtifactType.androidManagedBackup, true)
+              .backupArtifacts,
+          {ArtifactType.apk, ArtifactType.androidManagedBackup},
+        );
+      },
+    );
+
+    test(
+      'private data is available only when the root capability is enabled',
       () {
         const capabilities = DeviceCapabilities(
           apkBackup: true,
@@ -52,14 +84,29 @@ void main() {
           sharedExternalFiles: false,
           androidManagedBackup: false,
           privateAppData: false,
-          privateDataNote:
-              'Root is detected, but this feature is not implemented.',
+          privateDataNote: 'Root access is not confirmed.',
         );
 
         expect(capabilities.supports(ArtifactType.privateAppData), isFalse);
         expect(
           capabilities.reasonUnavailable(ArtifactType.privateAppData),
-          contains('not implemented'),
+          contains('not confirmed'),
+        );
+
+        const rootedCapabilities = DeviceCapabilities(
+          apkBackup: true,
+          apkRestore: true,
+          sharedExternalFiles: true,
+          androidManagedBackup: false,
+          privateAppData: true,
+        );
+        expect(
+          rootedCapabilities.supports(ArtifactType.privateAppData),
+          isTrue,
+        );
+        expect(
+          rootedCapabilities.supports(ArtifactType.sharedExternalFiles),
+          isTrue,
         );
       },
     );

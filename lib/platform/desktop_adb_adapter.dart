@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../domain/models.dart';
+import '../domain/root_data_archive.dart';
 import 'device_adapter.dart';
 
 class AdbDeviceLine {
@@ -21,6 +22,15 @@ class DesktopAdbAdapter implements DeviceAdapter {
   final String adbExecutable;
 
   static const _packagePattern = r'^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+$';
+
+  static bool recognizesLegacyCommand(String command, String diagnostic) =>
+      switch (command) {
+        'backup' => diagnostic.contains(
+          'backup either needs a list of packages',
+        ),
+        'restore' => diagnostic.contains('usage: adb restore'),
+        _ => false,
+      };
 
   static List<AdbDeviceLine> parseDevicesOutput(String output) {
     final devices = <AdbDeviceLine>[];
@@ -64,6 +74,12 @@ class DesktopAdbAdapter implements DeviceAdapter {
       );
     }
 
+    // Recent ADB builds omit these commands from `help` even when they work.
+    // Both handlers reject missing arguments without contacting the device.
+    final (legacyBackup, legacyRestore) = await (
+      _probeLegacyCommand('backup'),
+      _probeLegacyCommand('restore'),
+    ).wait;
     final devices = <DeviceInfo>[];
     for (final item in parseDevicesOutput(result.stdout as String)) {
       if (item.state != 'device') {
@@ -101,7 +117,11 @@ class DesktopAdbAdapter implements DeviceAdapter {
           displayName: (model == null || model.isEmpty) ? item.serial : model,
           connectionState: DeviceConnectionState.ready,
           accessMode: mode,
-          capabilities: _adbCapabilities(rootDetected: isAdbdRoot),
+          capabilities: _adbCapabilities(
+            rootDetected: isAdbdRoot,
+            legacyBackup: legacyBackup,
+            legacyRestore: legacyRestore,
+          ),
           model: model,
           androidRelease: release,
           androidSdk: sdk,
@@ -197,6 +217,18 @@ class DesktopAdbAdapter implements DeviceAdapter {
         RegExp(r'targetSdk=(\d+)').firstMatch(output)?.group(1) ?? '',
       ),
     );
+  }
+
+  Future<bool> _probeLegacyCommand(String command) async {
+    try {
+      final result = await _run([command], timeout: const Duration(seconds: 3));
+      return recognizesLegacyCommand(
+        command,
+        '${result.stdout}\n${result.stderr}',
+      );
+    } on Exception {
+      return false;
+    }
   }
 
   @override
@@ -353,7 +385,7 @@ class DesktopAdbAdapter implements DeviceAdapter {
       if (path.isEmpty) continue;
       if (!path.startsWith('/data/app/') ||
           path.contains('..') ||
-          !RegExp(r'^/data/app/[A-Za-z0-9_./~+\-]+\.apk$').hasMatch(path)) {
+          !RegExp(r'^/data/app/[A-Za-z0-9_./~+=\-]+\.apk$').hasMatch(path)) {
         throw const DeviceAdapterException(
           'The device returned an unexpected APK path; it was rejected for safety.',
         );
@@ -393,6 +425,111 @@ class DesktopAdbAdapter implements DeviceAdapter {
   }
 
   @override
+  Future<File> exportAndroidManagedBackup(
+    DeviceInfo device,
+    InstalledApp app,
+    Directory workingDirectory, {
+    void Function(JobProgress progress)? onProgress,
+  }) async {
+    _requireReady(device);
+    _validatePackage(app.packageName);
+    await workingDirectory.create(recursive: true);
+    final file = File(
+      '${workingDirectory.path}${Platform.pathSeparator}${app.packageName}.ab',
+    );
+    onProgress?.call(
+      JobProgress(
+        status: JobStatus.copying,
+        message:
+            'Waiting for Android backup confirmation for ${app.label}. Approve it on the phone.',
+      ),
+    );
+    late final ProcessResult result;
+    try {
+      result = await _run([
+        '-s',
+        device.id,
+        'backup',
+        '-f',
+        file.path,
+        '-noapk',
+        '-noshared',
+        app.packageName,
+      ], timeout: const Duration(minutes: 5));
+    } on Object {
+      if (await file.exists()) await file.delete();
+      rethrow;
+    }
+    if (result.exitCode != 0) {
+      if (await file.exists()) await file.delete();
+      throw DeviceAdapterException(
+        _commandError(
+          result,
+          'Legacy Android backup failed or is unsupported by this device/ADB version',
+        ),
+      );
+    }
+    if (!await file.exists()) {
+      throw DeviceAdapterException(
+        'Android returned an empty legacy backup for ${app.packageName}. The app or device may have declined or omitted its data.',
+      );
+    }
+    try {
+      await _validateAndroidBackupFile(file);
+    } on Object {
+      if (await file.exists()) await file.delete();
+      rethrow;
+    }
+    return file;
+  }
+
+  @override
+  Future<List<RootDataFile>> exportRootData(
+    DeviceInfo device,
+    InstalledApp app,
+    ArtifactType artifactType,
+    Directory workingDirectory,
+  ) async {
+    _requireRoot(device);
+    _validatePackage(app.packageName);
+    if (artifactType != ArtifactType.privateAppData &&
+        artifactType != ArtifactType.sharedExternalFiles) {
+      throw const DeviceAdapterException(
+        'Root file backup only supports Private and Shared app data.',
+      );
+    }
+    await workingDirectory.create(recursive: true);
+    final parts = _rootDataParts(app.packageName, artifactType, 0);
+    final files = <RootDataFile>[];
+    for (final part in parts) {
+      final file = File(
+        '${workingDirectory.path}${Platform.pathSeparator}${part.name}.tar',
+      );
+      final command =
+          'if [ -d ${_quoteShell(part.path)} ]; then exec tar -cpf - -C ${_quoteShell(part.path)} .; else exit 44; fi';
+      final exitCode = await _streamRootCommandToFile(
+        device,
+        command,
+        file,
+        allowMissingDirectory: true,
+      );
+      if (exitCode == 44) {
+        if (await file.exists()) await file.delete();
+        continue;
+      }
+      if (exitCode != 0 || !await file.exists() || await file.length() == 0) {
+        if (await file.exists()) await file.delete();
+        throw DeviceAdapterException(
+          'Could not read ${part.name} with root access. Check the superuser prompt and device tar support.',
+        );
+      }
+      await validateRootDataTar(file);
+      files.add(RootDataFile(file: file, partName: part.name));
+    }
+    return files;
+  }
+
+  @override
   Future<void> installApks(DeviceInfo device, List<File> apks) async {
     _requireReady(device);
     if (apks.isEmpty) {
@@ -420,8 +557,97 @@ class DesktopAdbAdapter implements DeviceAdapter {
   }
 
   @override
+  Future<void> restoreAndroidManagedBackup(
+    DeviceInfo device,
+    InstalledApp app,
+    File backup, {
+    void Function(JobProgress progress)? onProgress,
+    String? operationLabel,
+  }) async {
+    _requireReady(device);
+    _validatePackage(app.packageName);
+    await _validateAndroidBackupFile(backup);
+    onProgress?.call(
+      JobProgress(
+        status: JobStatus.restoring,
+        message: operationLabel == null
+            ? 'Waiting for Android to confirm restoration for ${app.label}. Approve it on the phone.'
+            : 'Waiting for Android to confirm restoration for $operationLabel. Approve it on the phone.',
+      ),
+    );
+    final result = await _run([
+      '-s',
+      device.id,
+      'restore',
+      backup.absolute.path,
+    ], timeout: Duration(minutes: operationLabel == null ? 5 : 30));
+    if (result.exitCode != 0) {
+      throw DeviceAdapterException(
+        _commandError(
+          result,
+          'Legacy Android restore failed or is unsupported by this device/ADB version',
+        ),
+      );
+    }
+  }
+
+  @override
+  Future<void> restoreRootData(
+    DeviceInfo device,
+    InstalledApp app,
+    ArtifactType artifactType,
+    List<RootDataFile> archives,
+  ) async {
+    _requireRoot(device);
+    _validatePackage(app.packageName);
+    if (artifactType != ArtifactType.privateAppData &&
+        artifactType != ArtifactType.sharedExternalFiles) {
+      throw const DeviceAdapterException(
+        'Root restore only supports Private and Shared app data.',
+      );
+    }
+    if (archives.isEmpty) return;
+    final dump = await _shell(device.id, [
+      'dumpsys',
+      'package',
+      app.packageName,
+    ]);
+    final uid =
+        RegExp(
+          r'^\s*userId=(\d+)',
+          multiLine: true,
+        ).firstMatch(dump.stdout as String)?.group(1) ??
+        (throw const DeviceAdapterException(
+          'Could not determine the installed app UID for root restore.',
+        ));
+    await _rootShell(device, 'am force-stop ${app.packageName}');
+    final expectedParts = _rootDataParts(app.packageName, artifactType, 0);
+    for (final archive in archives) {
+      final part = expectedParts.where((item) => item.name == archive.partName);
+      if (part.length != 1 ||
+          archive.file.uri.pathSegments.last != '${archive.partName}.tar') {
+        throw const DeviceAdapterException(
+          'The selected root-data archive part is invalid.',
+        );
+      }
+      await validateRootDataTar(archive.file);
+      final target = _rootDataParts(
+        app.packageName,
+        artifactType,
+        0,
+      ).singleWhere((item) => item.name == archive.partName).path;
+      final command =
+          'set -e; am force-stop ${app.packageName}; rm -rf ${_quoteShell(target)}; mkdir -p ${_quoteShell(target)}; tar -xpf - -C ${_quoteShell(target)}; chown -R $uid:$uid ${_quoteShell(target)}; restorecon -RF ${_quoteShell(target)}';
+      await _streamRootFileToCommand(device, archive.file, command);
+    }
+  }
+
+  @override
   Future<DeviceInfo> checkRoot(DeviceInfo device) async {
     _requireReady(device);
+    if (device.accessMode == DeviceAccessMode.adbdRoot) {
+      return _withAccessMode(device, DeviceAccessMode.adbdRoot);
+    }
     final result = await _shell(device.id, const [
       'su',
       '-c',
@@ -495,36 +721,64 @@ class DesktopAdbAdapter implements DeviceAdapter {
       arguments,
       runInShell: false,
     );
-    final stdout = process.stdout.transform(utf8.decoder).join();
-    final stderr = process.stderr.transform(utf8.decoder).join();
+    final stdout = process.stdout
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join();
+    final stderr = process.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join();
     try {
-      final exitCode = await process.exitCode.timeout(
+      final (
+        exitCode,
+        output,
+        error,
+      ) = await (process.exitCode, stdout, stderr).wait.timeout(
         timeout,
         onTimeout: () {
-          process.kill(ProcessSignal.sigkill);
           throw TimeoutException(
             '${executable ?? adbExecutable} timed out after ${timeout.inSeconds} seconds.',
           );
         },
       );
-      return ProcessResult(process.pid, exitCode, await stdout, await stderr);
+      return ProcessResult(process.pid, exitCode, output, error);
     } on Object {
       process.kill(ProcessSignal.sigkill);
       rethrow;
     }
   }
 
-  static DeviceCapabilities _adbCapabilities({bool rootDetected = false}) =>
-      DeviceCapabilities(
-        apkBackup: true,
-        apkRestore: true,
-        sharedExternalFiles: false,
-        androidManagedBackup: false,
-        privateAppData: false,
-        privateDataNote: rootDetected
-            ? 'Root is detected, but private-data backup and safe ownership/SELinux restore are not implemented yet.'
-            : 'ADB shell access cannot read other apps’ private /data/user/0 data. Root is required in general; this private-data slice is not implemented yet.',
+  static Future<void> _validateAndroidBackupFile(File file) async {
+    if (!await file.exists() || await file.length() <= 24) {
+      throw const DeviceAdapterException(
+        'The Android-managed .ab backup is missing or has no backup payload.',
       );
+    }
+    final header = await file
+        .openRead(0, 15)
+        .fold<List<int>>(<int>[], (bytes, chunk) => bytes..addAll(chunk));
+    if (utf8.decode(header, allowMalformed: true) != 'ANDROID BACKUP\n') {
+      throw const DeviceAdapterException(
+        'The file is not a valid Android .ab backup.',
+      );
+    }
+  }
+
+  static DeviceCapabilities _adbCapabilities({
+    bool rootDetected = false,
+    bool legacyBackup = false,
+    bool legacyRestore = false,
+  }) => DeviceCapabilities(
+    apkBackup: true,
+    apkRestore: true,
+    sharedExternalFiles: rootDetected,
+    androidManagedBackup: legacyBackup,
+    androidManagedRestore: legacyRestore,
+    androidManagedBackupNote: 'This ADB executable does not support the required legacy backup or restore command.',
+    privateAppData: rootDetected,
+    privateDataNote: rootDetected
+        ? 'Direct root backup uses tar. App files are restored with target ownership and SELinux labels; device-bound secrets may not transfer.'
+        : 'ADB shell access cannot read other apps’ private app data. Verify su root to enable direct root backup.',
+  );
 
   static DeviceInfo _withAccessMode(DeviceInfo device, DeviceAccessMode mode) =>
       DeviceInfo(
@@ -534,6 +788,8 @@ class DesktopAdbAdapter implements DeviceAdapter {
         accessMode: mode,
         capabilities: _adbCapabilities(
           rootDetected: mode != DeviceAccessMode.adb,
+          legacyBackup: device.capabilities.androidManagedBackup,
+          legacyRestore: device.capabilities.androidManagedRestore,
         ),
         model: device.model,
         androidRelease: device.androidRelease,
@@ -556,6 +812,160 @@ class DesktopAdbAdapter implements DeviceAdapter {
       );
     }
   }
+
+  static void _requireRoot(DeviceInfo device) {
+    _requireReady(device);
+    if (!device.hasVerifiedRoot ||
+        (!device.capabilities.privateAppData &&
+            !device.capabilities.sharedExternalFiles)) {
+      throw const DeviceAdapterException(
+        'Root access must be confirmed before reading or restoring app data.',
+      );
+    }
+  }
+
+  Future<void> _rootShell(DeviceInfo device, String command) async {
+    final result = await _run(_rootCommandArguments(device, command));
+    if (result.exitCode != 0) {
+      throw DeviceAdapterException(
+        _commandError(result, 'Root command failed'),
+      );
+    }
+  }
+
+  Future<int> _streamRootCommandToFile(
+    DeviceInfo device,
+    String command,
+    File destination, {
+    bool allowMissingDirectory = false,
+  }) async {
+    final process = await Process.start(
+      adbExecutable,
+      _rootCommandArguments(device, command),
+      runInShell: false,
+    );
+    final stderr = process.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join();
+    final output = destination.openWrite();
+    try {
+      final (
+        _,
+        exitCode,
+        error,
+      ) = await (output.addStream(process.stdout), process.exitCode, stderr)
+          .wait
+          .timeout(
+            const Duration(minutes: 10),
+            onTimeout: () =>
+                throw TimeoutException('Root app-data backup timed out.'),
+          );
+      if (exitCode == 44 && allowMissingDirectory) return 44;
+      if (exitCode != 0) {
+        throw DeviceAdapterException(
+          error.trim().isEmpty
+              ? 'Root file copy failed (exit $exitCode).'
+              : error.trim(),
+        );
+      }
+      return exitCode;
+    } on Object {
+      process.kill(ProcessSignal.sigkill);
+      rethrow;
+    } finally {
+      await output.close();
+    }
+  }
+
+  Future<void> _streamRootFileToCommand(
+    DeviceInfo device,
+    File source,
+    String command,
+  ) async {
+    final process = await Process.start(
+      adbExecutable,
+      _rootCommandArguments(device, command),
+      runInShell: false,
+    );
+    final stdout = process.stdout
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join();
+    final stderr = process.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join();
+    try {
+      final (_, exitCode, output, error) =
+          await (
+            source.openRead().pipe(process.stdin),
+            process.exitCode,
+            stdout,
+            stderr,
+          ).wait.timeout(
+            const Duration(minutes: 10),
+            onTimeout: () =>
+                throw TimeoutException('Root app-data restore timed out.'),
+          );
+      if (exitCode != 0) {
+        final diagnostic = [output, error]
+            .map((text) => text.trim())
+            .where((text) => text.isNotEmpty)
+            .join('\n');
+        throw DeviceAdapterException(
+          diagnostic.isEmpty
+              ? 'Root file restore failed (exit $exitCode).'
+              : diagnostic,
+        );
+      }
+    } on Object {
+      process.kill(ProcessSignal.sigkill);
+      rethrow;
+    }
+  }
+
+  // Disable PTY allocation for binary TAR streams while retaining the remote
+  // exit status. `exec-out` cannot report a missing optional root directory.
+  List<String> _rootCommandArguments(DeviceInfo device, String command) => [
+    '-s',
+    device.id,
+    'shell',
+    '-T',
+    if (device.accessMode == DeviceAccessMode.suRoot)
+      'su -c ${_quoteShell(command)}'
+    else
+      command,
+  ];
+
+  List<({String name, String path})> _rootDataParts(
+    String packageName,
+    ArtifactType artifactType,
+    int userId,
+  ) {
+    final List<({String name, String path})> base = switch (artifactType) {
+      ArtifactType.privateAppData => [
+        (name: 'private-credential', path: '/data/user/$userId/$packageName'),
+        (name: 'private-device', path: '/data/user_de/$userId/$packageName'),
+      ],
+      ArtifactType.sharedExternalFiles => [
+        (
+          name: 'shared-data',
+          path: '/storage/emulated/$userId/Android/data/$packageName',
+        ),
+        (
+          name: 'shared-obb',
+          path: '/storage/emulated/$userId/Android/obb/$packageName',
+        ),
+        (
+          name: 'shared-media',
+          path: '/storage/emulated/$userId/Android/media/$packageName',
+        ),
+      ],
+      ArtifactType.apk || ArtifactType.androidManagedBackup => const [],
+    };
+    return base;
+  }
+
+  static String _quoteShell(String value) =>
+      "'${value.replaceAll("'", "'\\''")}'";
 
   static String _commandError(ProcessResult result, String fallback) {
     final stderr = (result.stderr as String).trim();

@@ -100,6 +100,15 @@ install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
 
+# Flutter 3.50.0's NVIDIA fallback compositor shifts the UI into the lower-left
+# quarter of the window (flutter/flutter#195885). Let this exact engine use
+# glBlitFramebuffer until the upstream fix is in the Flutter SDK used to build.
+get_filename_component(FLUTTER_LIBRARY_NAME "${FLUTTER_LIBRARY}" NAME)
+install(CODE "
+  include(\"${CMAKE_CURRENT_SOURCE_DIR}/flutter_3_50_0_fix.cmake\")
+  fix_flutter_3_50_0_engine(\"${INSTALL_BUNDLE_LIB_DIR}/${FLUTTER_LIBRARY_NAME}\")
+  " COMPONENT Runtime)
+
 foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
   install(FILES "${bundled_library}"
     DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"

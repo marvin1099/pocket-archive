@@ -20,7 +20,7 @@ extension ArtifactTypeLabel on ArtifactType {
   String get label => switch (this) {
     ArtifactType.apk => 'APK files',
     ArtifactType.sharedExternalFiles => 'Shared files',
-    ArtifactType.androidManagedBackup => 'Android-managed data',
+    ArtifactType.androidManagedBackup => 'Legacy Android backup (.ab)',
     ArtifactType.privateAppData => 'Private app data',
   };
 
@@ -38,14 +38,19 @@ class DeviceCapabilities {
     required this.apkRestore,
     required this.sharedExternalFiles,
     required this.androidManagedBackup,
+    bool? androidManagedRestore,
     required this.privateAppData,
-    this.privateDataNote = 'Private app data is not included in this release, including on rooted devices.',
-  });
+    this.androidManagedBackupNote,
+    this.privateDataNote =
+        'Private app data is unavailable until root access is verified.',
+  }) : androidManagedRestore = androidManagedRestore ?? androidManagedBackup;
 
   final bool apkBackup;
   final bool apkRestore;
   final bool sharedExternalFiles;
   final bool androidManagedBackup;
+  final bool androidManagedRestore;
+  final String? androidManagedBackupNote;
   final bool privateAppData;
   final String privateDataNote;
 
@@ -59,9 +64,8 @@ class DeviceCapabilities {
   String reasonUnavailable(ArtifactType artifact) => switch (artifact) {
     ArtifactType.apk => 'APK backup is unavailable for this connection.',
     ArtifactType.sharedExternalFiles =>
-      'Scoped storage prevents reliable access to another app’s files.',
-    ArtifactType.androidManagedBackup =>
-      'Android-managed backup is controlled by Android and the app developer.',
+      'App-specific external files require verified root access.',
+    ArtifactType.androidManagedBackup => androidManagedBackupNote ?? 'Grant Shizuku permission on Android or connect a desktop ADB device. Android and each app decide what data is included.',
     ArtifactType.privateAppData => privateDataNote,
   };
 }
@@ -95,6 +99,15 @@ class DeviceInfo {
   final bool shizukuPermissionGranted;
 
   bool get isReady => connectionState == DeviceConnectionState.ready;
+
+  bool get hasVerifiedRoot => switch (accessMode) {
+    DeviceAccessMode.suRoot ||
+    DeviceAccessMode.adbdRoot ||
+    DeviceAccessMode.shizukuRoot => true,
+    DeviceAccessMode.adb ||
+    DeviceAccessMode.onDevice ||
+    DeviceAccessMode.shizukuShell => false,
+  };
 
   String get accessModeLabel => switch (accessMode) {
     DeviceAccessMode.adb => 'ADB-only',
@@ -195,6 +208,14 @@ class AppSelection {
     availableBackupArtifacts: availableBackupArtifacts,
     selectedForRestore: selected,
   );
+
+  AppSelection withAvailableBackupArtifacts(Set<ArtifactType> available) =>
+      AppSelection(
+        app: app,
+        backupArtifacts: backupArtifacts,
+        availableBackupArtifacts: available,
+        selectedForRestore: selectedForRestore,
+      );
 
   AppSelection withApp(InstalledApp updated) => AppSelection(
     app: updated,

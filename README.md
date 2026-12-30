@@ -1,81 +1,48 @@
 # Pocket Archive
 
-Pocket Archive is a local-first Flutter app for selectively saving and restoring Android app installers on Android, Linux, macOS, and Windows. It is an early foundation release: it backs up **APK and split APK files only**. It does not back up app data.
+Pocket Archive is a local-first Android backup tool in the spirit of Helium. Select apps individually or in bulk to save their APKs, split APKs, and eligible app data. **For app-data backup and restore, use on-device Shizuku or a compatible desktop ADB connection.** Without either, the Android app backs up and restores APKs only.
 
-## Current capabilities
+Android and Linux are the first release targets; macOS and Windows have build targets.
 
-- Lists attached ADB devices, including unauthorized/offline states, and Android user apps.
-- Selects apps individually or in bulk; artifact selection is modeled independently per app.
-- Reads installed app inventory and copies installed APK splits on Android through a small Kotlin/PackageManager adapter.
-- On desktop, uses the local `adb` executable for device discovery, app inventory, APK pulls, and Package Manager installs. Root can be checked with an explicit `adb shell su -c id` request; `adb root` is not used as a retail-device root path.
-- Creates portable `.pocket` archives encrypted by default with AES-256-GCM and PBKDF2-HMAC-SHA256. The manifest records app/version/target SDK, signing-certificate SHA-256 when available, source device metadata, selected/captured artifacts, per-file sizes and SHA-256 checksums, omissions, and failures.
-- Verifies archive authentication, manifest paths, package identity, version metadata, APK checksums, and signer hashes when available before desktop installation. Android Package Manager remains the final authority on APK signatures and install compatibility.
-- Reports partial backups and per-app failures; it never labels an APK-only archive complete.
+**AI disclosure:** Pocket Archive was developed with substantial AI assistance. This is prerelease software; keep your original data and verify that a backup restores what you need before relying on it.
 
-The archive format is documented in [docs/archive-format.md](docs/archive-format.md). Permissions and security limits are documented in [docs/capabilities-and-safety.md](docs/capabilities-and-safety.md).
+[Codeberg](https://codeberg.org/marvin1099/pocket-archive) is the main repository. [GitHub](https://github.com/marvin1099/pocket-archive) mirrors the source and releases.
 
-## Explicit limitations
+## Get started
 
-- **Private app data is not implemented**, including on rooted devices. General access to another app's private `/data/user/0` data requires root; restore also needs correct ownership, permissions, and SELinux labels. ADB shell, retail-device ADB, and Shizuku started with ADB do not provide that access.
-- Shizuku is integrated for Android-side availability/permission/UID reporting. Shizuku shell mode is not treated as root. Shizuku root mode is reported distinctly, but no private-data operations are enabled.
-- Shared external files and Android-managed/cloud backup are not included. Android-managed backup is app/system-controlled and partial.
-- On-device APK restore is not implemented yet. Restore APK archives from a desktop ADB connection. The desktop adapter uses Android SDK Build Tools (`aapt`) to verify the package/version before installation.
-- APKs may be unreadable on some device/build combinations; a failed copy is reported and omitted from the archive.
-- APK restore installs/replaces apps only. It does not restore tokens, device-bound keys, settings, or app files. Android can reject signer mismatches, incompatible versions, or downgrades; Pocket Archive does not bypass those checks.
-- The app inventory permission is broad on Android (`QUERY_ALL_PACKAGES`). The app asks before reading the inventory; package names remain local and are not written into archives unless selected.
+- **On Android — Shizuku:** Install and start [Shizuku](https://shizuku.rikka.app/), then grant Pocket Archive access. This enables Android-managed `.ab` backup and restore and allows bulk APK installs without per-app prompts where the device permits it. Otherwise, APK restore uses Android’s installer and asks for approval.
+- **On desktop — ADB:** Install Android platform-tools, enable USB debugging, and approve the computer on your phone. Put `adb` on `PATH`, choose it in Setup, or set `ADB_PATH`. Android 11+ wireless debugging works via `adb pair` and `adb connect`. For APK restore, install Android SDK Build Tools (`aapt`) for package and version checks.
+
+## What gets backed up
+
+| What | Support |
+| --- | --- |
+| APKs and split APKs | Back up and restore on Android or over desktop ADB. |
+| Android-managed app data (`.ab`) | Best-effort through Shizuku or desktop ADB with legacy command support. Android and each app decide what’s included. |
+| Private and app-specific external files | Experimental, opt-in backup with verified root. Direct root restore is disabled in standard builds. Shizuku shell is not root. |
+
+Legacy `.ab` restore requires the target apps to be installed and Android confirmation. Compatible unencrypted backups can share one confirmation. Android may omit data, especially for [non-debuggable apps targeting Android 12 or later](https://developer.android.com/about/versions/12/behavior-changes-12#adb-backup-restrictions). Restore only trusted archives and check the affected apps afterward: a completed request doesn’t confirm data recovery.
+
+Archives are encrypted by default. Choose `.pocket` (AES-256-GCM) or `.zip` (WinZip AES for tools such as 7-Zip; filenames remain visible). You can also create an unencrypted archive, convert formats, or **Verify archive** without restoring anything. On Android, use **Save to device** or **Share / Export** to keep a copy outside app storage before uninstalling.
+
+See the [archive format](docs/archive-format.md) and [capabilities and safety](docs/capabilities-and-safety.md) for details.
 
 ## Build and test
 
-Use Flutter stable with Dart 3.14 or newer. Android builds use the Android SDK, Java 17+, and NDK `29.0.13113456` (the configured version). Set `ANDROID_HOME` or `ANDROID_SDK_ROOT` for SDK Build Tools discovery.
-
-The macOS runner is intentionally not App-Sandboxed so it can launch the user-installed ADB executable and use the local ADB server. Plan for direct distribution rather than Mac App Store sandbox requirements.
+CI pins Flutter 3.50.0 (Dart 3.14). For Android, use Java 17+, the Android SDK, and NDK `29.0.13113456`. Set `ANDROID_HOME` or `ANDROID_SDK_ROOT` for Build Tools discovery.
 
 ```sh
 flutter pub get
-dart format --set-exit-if-changed lib test
+dart format --output=none --set-exit-if-changed lib test
 flutter analyze
 flutter test
 flutter build apk --release
 ```
 
-Desktop builds are native to their host OS:
+For desktop, run `flutter build linux --release`, `flutter build macos --release`, or `flutter build windows --release` on the corresponding host. Linux requires Clang, CMake, Ninja, pkg-config, GTK 3 headers, and liblzma. The macOS runner is unsandboxed so it can invoke ADB.
 
-```sh
-# Linux: clang, cmake, ninja, pkg-config, GTK 3 development headers, liblzma
-flutter build linux --release
+CI uploads unsigned Android APKs and Linux smoke builds. To sign an Android release, set `POCKET_ARCHIVE_KEYSTORE` (absolute path), `POCKET_ARCHIVE_STORE_PASSWORD`, `POCKET_ARCHIVE_KEY_ALIAS`, and `POCKET_ARCHIVE_KEY_PASSWORD` in the build environment. Keep the key and credentials outside the repository and reuse the key for upgrades.
 
-# macOS: Xcode and the macOS desktop toolchain
-flutter build macos --release
+## License
 
-# Windows: Visual Studio with Desktop development with C++
-flutter build windows --release
-```
-
-Linux dependencies on Debian/Ubuntu can be installed with:
-
-```sh
-sudo apt install clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
-```
-
-CI runs format/analyze/tests and builds Android, Linux, macOS, and Windows on their native GitHub Actions runners. A release signing configuration is intentionally not included; configure Android signing and desktop packaging for distribution.
-
-## Connect Android
-
-### Desktop (USB first)
-
-1. Install official Android platform-tools (Android SDK Manager or Google's platform-tools package) and make `adb` available on `PATH`. Alternatively, use **Setup → Choose ADB** or set `ADB_PATH` to the executable.
-2. On the phone, enable Developer options → USB debugging, connect it, unlock it, and approve the computer's RSA fingerprint.
-3. Confirm it appears with `adb devices -l`, then refresh in Pocket Archive.
-4. Android 11+ wireless debugging can be paired with `adb pair HOST:PORT` and connected with `adb connect HOST:PORT`; ADB-discovered wireless devices use the same desktop flow.
-
-Windows may need the device manufacturer's USB driver. Linux may need the distribution's Android udev rules and user-group setup. macOS normally uses platform-tools without an additional USB driver.
-
-### On Android
-
-Pocket Archive uses Android Package Manager and app-scoped storage for APK export. It does not run an ADB server on the phone. Shizuku is optional; install/start it separately if you want to inspect whether its backend is shell (UID 2000) or root (UID 0). ADB-started Shizuku does not grant private app-data access.
-
-## Local data and passwords
-
-Archives are encrypted by default; there is no plaintext archive option. Use a strong password (at least 12 characters). Pocket Archive does not save or recover it. Temporary plaintext APK copies are staged in a private app workspace and removed after jobs; deletion cannot guarantee secure erasure on SSDs or copy-on-write filesystems. Full-disk encryption is recommended for stronger at-rest protection.
-
-The Android app saves archives to its app documents area and offers the system share sheet so the user can export a copy to Files or another local destination. Export important archives before uninstalling the app.
+[GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
